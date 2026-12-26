@@ -162,6 +162,9 @@ function canonical(raw) {
     if (!['http:', 'https:'].includes(u.protocol)) return '';
     const hhId = /(^|\.)hh\.ru$/i.test(u.hostname) && u.pathname.match(/^\/vacancy\/(\d+)/);
     if (hhId) return 'hh/' + hhId[1];
+    const mirror =
+      /(^|\.)dreamjob\.ru$/i.test(u.hostname) && u.pathname.match(/^\/employers\/\d+\/vakansii\/(\d+)/);
+    if (mirror) return 'hh/' + mirror[1];
     for (const p of [...u.searchParams.keys()]) if (/^utm_|^hhtm/i.test(p)) u.searchParams.delete(p);
     u.hash = '';
     return u.href.replace(/\/$/, '');
@@ -173,7 +176,9 @@ function findExisting(item, ignore) {
   return state.apps.find(
     (a) =>
       a.id !== ignore &&
-      ((canonical(item.url) && canonical(a.url) === canonical(item.url)) ||
+      ((canonical(item.url) &&
+        [canonical(item.url), canonical(item.alt)].includes(canonical(a.url)) &&
+        canonical(a.url)) ||
         ((!item.url || !a.url) &&
           norm(a.role) === norm(item.role) &&
           norm(a.company) === norm(item.company))),
@@ -246,7 +251,7 @@ function renderDay() {
         '</div>',
     )
     .join('');
-  $('explore').textContent = 'Смотреть вакансии (' + jobs.length + ') →';
+  renderSummary();
   const active = state.apps.filter((a) => !['Закрыта', 'Отказ', 'Оффер'].includes(a.status));
   const todo = active.filter((a) => a.note?.trim() || a.status === statuses[0]).slice(0, 4);
   $('next').innerHTML =
@@ -292,37 +297,233 @@ function renderDay() {
       );
     }).join('');
 }
-function renderTravel() {
-  $('asof').textContent = 'Проверено ' + checkedOn;
-  const list = jobs.map((j, i) => ({ j, i, a: findExisting(j) }));
-  const test = ({ j, a }, k) =>
-    ({
-      all: true,
-      new: !a,
-      moscow: j.office && j.moscow,
-      now: j.step !== 'На вырост',
-      growth: j.step === 'На вырост',
-    })[k];
-  for (const b of $('chips').children) {
-    b.setAttribute('aria-pressed', scope === b.dataset.scope);
-    b.dataset.label ||= b.textContent;
-    b.textContent = b.dataset.label + ' · ' + list.filter((item) => test(item, b.dataset.scope)).length;
+// Public feed and private tracker share no storage or credentials.
+const feedKey = 'career-open-positions-v1';
+const buckets = { urgent: 'Срочно', profile: 'По профилю', growth: 'На вырост' };
+const roleNames = new Map(defaults.map((r) => [r.id, r.name]));
+roleNames.set('extra', 'Технические и другие роли');
+let feed = null,
+  feedError = false,
+  refreshing = false,
+  lastFetch = 0,
+  groupFilter = 'all';
+const mskDate = (at = new Date()) => new Date(at).toLocaleDateString('sv-SE', { timeZone: 'Europe/Moscow' });
+const shortDate = (iso) => iso.split('-').reverse().join('.');
+function parseFeed(raw) {
+  const https = (s) =>
+    typeof s === 'string' &&
+    /^https:\/\//.test(s) &&
+    !!canonical(s) &&
+    !new URL(s).username &&
+    !new URL(s).password;
+  const date = (s) =>
+    typeof s === 'string' &&
+    /^\d{4}-\d\d-\d\d$/.test(s) &&
+    Number.isFinite(Date.parse(s)) &&
+    new Date(s).toISOString().slice(0, 10) === s;
+  if (
+    !raw ||
+    typeof raw.updatedAt !== 'string' ||
+    !Number.isFinite(Date.parse(raw.updatedAt)) ||
+    !Array.isArray(raw.checkedRoleIds) ||
+    !Array.isArray(raw.jobs) ||
+    raw.jobs.length > 50
+  )
+    throw Error('Invalid feed');
+  const keys = new Set(),
+    jobs = [];
+  for (const j of raw.jobs) {
+    if (
+      !j ||
+      !['role', 'company', 'area', 'mode', 'note', 'fit', 'roleId'].every(
+        (k) => typeof j[k] === 'string' && j[k].trim(),
+      ) ||
+      !Object.hasOwn(buckets, j.group) ||
+      !https(j.url) ||
+      (j.alt && !https(j.alt)) ||
+      !date(j.checked) ||
+      (j.published && !date(j.published)) ||
+      (j.salary != null && typeof j.salary !== 'string')
+    )
+      throw Error('Invalid vacancy');
+    const urls = [canonical(j.url), canonical(j.alt)].filter(Boolean);
+    if (urls.some((k) => keys.has(k))) continue;
+    urls.forEach((k) => keys.add(k));
+    jobs.push(j);
   }
-  $('offers').innerHTML =
-    list
-      .filter((item) => test(item, scope))
-      .map(
-        ({ j, i, a }) => `
- <article class="panel offer"><div class="line"><span class="tag ${j.step === 'На вырост' ? 'explore' : i ? 'adjacent' : ''}">${j.step}</span><small>${i + 1} / ${jobs.length}</small></div>
+  return {
+    updatedAt: raw.updatedAt,
+    checkedRoleIds: [...new Set(raw.checkedRoleIds.filter((k) => roleNames.has(k) && k !== 'extra'))],
+    jobs,
+  };
+}
+function validJobs() {
+  return feed?.jobs.filter((j) => Date.parse(mskDate()) - Date.parse(j.checked) <= 7 * 86400000) || [];
+}
+function travelJob(j) {
+  return j.travel === true || j.roleId.startsWith('travel-');
+}
+function stamp() {
+  if (!feed) return feedError ? 'Лента недоступна. Попробуй обновить позже.' : 'Загружаю вакансии…';
+  const when = new Date(feed.updatedAt);
+  const date = when.toLocaleString('ru-RU', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Europe/Moscow',
+  });
+  const age = Date.now() - when.getTime();
+  return (
+    (feedError ? 'Сохранённая копия · ' : age > 25 * 3600000 ? 'Обновление задерживается · ' : 'Обновлено ') +
+    date +
+    ' мск'
+  );
+}
+function renderSummary() {
+  $('fresh').textContent = stamp();
+  $('feedCount').textContent = feed
+    ? validJobs().filter((j) => !findExisting(j)).length + ' вне трекера →'
+    : 'Открыть →';
+  $('explore').textContent =
+    'Смотреть вакансии' + (feed ? ' (' + validJobs().filter(travelJob).length + ')' : '') + ' →';
+}
+function vacancyCard(j) {
+  const a = findExisting(j),
+    url = new URL(j.url);
+  const idx = feed.jobs.indexOf(j);
+  const source = url.hostname.replace(/^www\./, '');
+  const label = j.published ? 'Опубликовано ' + shortDate(j.published) : 'Проверено ' + shortDate(j.checked);
+  return `<article class="panel offer"><div class="line"><span class="tag ${j.group === 'growth' ? 'explore' : j.group === 'urgent' ? 'adjacent' : ''}">${buckets[j.group]}</span><small>${label}</small></div>
  <h2>${esc(j.role)}</h2><strong>${esc(j.company)}</strong>
  <p class="meta">${esc(j.area)} · ${esc(j.mode)}<br>${esc(j.salary || 'Зарплата не указана')}</p>
  <p>${esc(j.fit)}</p><p class="risk"><b>До отклика</b> ${esc(j.note)}</p>
- <div class="line source">${externalLink(j.url, j.alt ? 'На hh.ru' : 'У работодателя')}${j.alt ? externalLink(j.alt, 'Dream Job') : ''}</div>
- ${a ? '<button data-edit="' + esc(a.id) + '">В трекере · ' + esc(a.status) + '</button>' : '<button data-save="' + i + '" class="primary">＋ Сохранить в трекер</button>'}</article>`,
-      )
-      .join('') || '<p>Здесь пока нет вакансий. <button data-scope="all">Показать все</button></p>';
+ <div class="line source">${externalLink(j.url, source)}${j.alt ? externalLink(j.alt, 'Ещё источник') : ''}</div>
+ ${a ? '<button data-edit="' + esc(a.id) + '">В трекере · ' + esc(a.status) + '</button>' : '<button data-save="' + idx + '" class="primary">＋ Сохранить в трекер</button>'}</article>`;
+}
+function chipCounts(container, filter, selected) {
+  for (const b of $(container).children) {
+    const k = b.dataset.scope || b.dataset.bucket;
+    b.setAttribute('aria-pressed', selected === k);
+    b.dataset.label ||= b.textContent;
+    b.textContent = b.dataset.label + ' · ' + filter(k).length;
+  }
+}
+function emptyList() {
+  return (
+    '<p class="panel">' +
+    (!feed
+      ? stamp()
+      : !validJobs().length
+        ? 'Нет актуальных вакансий. Можно продолжить поиск в каталоге.'
+        : 'Сейчас нет совпадений. Попробуй другие фильтры.') +
+    ' <a href="#roles">К профессиям →</a></p>'
+  );
+}
+function office(j) {
+  return !/не указан|уточнить|только удал/i.test(j.mode) && /офис|гибрид|на месте/i.test(j.mode);
+}
+function renderTravel() {
+  $('asof').textContent = stamp();
+  const list = validJobs().filter(travelJob);
+  const filtered = (k) =>
+    list.filter(
+      (j) =>
+        ({
+          all: true,
+          new: !findExisting(j),
+          moscow: office(j) && /^Москва(?:$|[ ,·])/i.test(j.area),
+          now: j.group !== 'growth',
+          growth: j.group === 'growth',
+        })[k],
+    );
+  chipCounts('chips', filtered, scope);
+  $('offers').innerHTML = filtered(scope).map(vacancyCard).join('') || emptyList();
   $('more').innerHTML = travelRoles.map((r) => link(r.q, r.name)).join('');
 }
+function renderFeed() {
+  $('feedStamp').textContent = stamp();
+  $('coverage').textContent = feed
+    ? 'В день обновления проверено направлений: ' +
+      feed.checkedRoleIds.length +
+      ' из ' +
+      defaults.length +
+      '.'
+    : '';
+  const q = norm($('feedSearch').value);
+  const list = validJobs().filter(
+    (j) =>
+      (!$('unseen').checked || !findExisting(j)) &&
+      (!$('onsite').checked || office(j)) &&
+      (!$('direction').value || $('direction').value === j.roleId) &&
+      (!q || norm([j.company, j.role, j.area, j.fit, j.note, roleNames.get(j.roleId)].join(' ')).includes(q)),
+  );
+  const filtered = (k) => list.filter((j) => k === 'all' || j.group === k);
+  chipCounts('buckets', filtered, groupFilter);
+  $('feedCards').innerHTML = filtered(groupFilter).map(vacancyCard).join('') || emptyList();
+}
+function updateVisibleFeed() {
+  if (current() === 'dashboard') renderSummary();
+  if (current() === 'travel') renderTravel();
+  if (current() === 'feed') renderFeed();
+}
+async function refreshFeed() {
+  if (refreshing) return;
+  refreshing = true;
+  lastFetch = Date.now();
+  const button = $('refresh');
+  button.disabled = true;
+  button.textContent = 'Проверяю…';
+  const ctl = new AbortController(),
+    timeout = setTimeout(() => ctl.abort(), 12000);
+  try {
+    const response = await fetch('./vacancies.json', {
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: ctl.signal,
+    });
+    if (!response.ok) throw Error('Network');
+    const next = parseFeed(await response.json());
+    if (feed && Date.parse(next.updatedAt) < Date.parse(feed.updatedAt)) throw Error('Old response');
+    feed = next;
+    feedError = false;
+    try {
+      localStorage.setItem(feedKey, JSON.stringify(feed));
+    } catch {}
+  } catch {
+    feedError = true;
+  } finally {
+    clearTimeout(timeout);
+    refreshing = false;
+    button.disabled = false;
+    button.textContent = 'Обновить ленту';
+    updateVisibleFeed();
+  }
+}
+function setupFeed() {
+  try {
+    feed = parseFeed(JSON.parse(localStorage.getItem(feedKey)));
+  } catch {}
+  for (const [k, name] of roleNames) $('direction').add(new Option(name, k));
+  for (const k of ['feedSearch', 'direction', 'onsite', 'unseen']) $(k).oninput = renderFeed;
+  $('refresh').onclick = refreshFeed;
+  $('feedReset').onclick = () => {
+    $('feedSearch').value = '';
+    $('direction').value = '';
+    $('onsite').checked = false;
+    $('unseen').checked = false;
+    groupFilter = 'all';
+    renderFeed();
+  };
+  const check = () => {
+    if (!document.hidden && Date.now() - lastFetch >= 300000) refreshFeed();
+  };
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('online', refreshFeed);
+  setInterval(check, 300000);
+  refreshFeed();
+}
+
 function renderRoles() {
   const query = norm($('query').value),
     all = allRoles();
@@ -396,6 +597,7 @@ function renderApps() {
 }
 const pages = {
   dashboard: renderDay,
+  feed: renderFeed,
   roles: renderRoles,
   sectors: renderSectors,
   tracker: renderApps,
@@ -499,6 +701,10 @@ document.addEventListener('click', (e) => {
       state.apps.find((a) => a.id === d.applied),
       true,
     );
+  if ('bucket' in d) {
+    groupFilter = d.bucket;
+    renderFeed();
+  }
   if ('scope' in d) {
     scope = d.scope;
     renderTravel();
@@ -512,7 +718,8 @@ document.addEventListener('click', (e) => {
     renderApps();
   }
   if ('save' in d) {
-    const j = jobs[d.save];
+    const j = feed?.jobs[d.save];
+    if (!j) return;
     if (findExisting(j)) return;
     const { role, company, url, salary = '', note } = j;
     state.apps.unshift({ role, company, url, salary, note, id: id(), status: statuses[0], sent: '' });
@@ -655,4 +862,5 @@ setInterval(() => {
   }
 }, 30000);
 applyPrefs();
+setupFeed();
 render();

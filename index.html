@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Career Workspace</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <link rel="stylesheet" href="workspace.css" />
-    <script defer src="catalog.js"></script>
-    <script defer src="workspace.js"></script>
+    <link rel="stylesheet" href="workspace.css?v=3" />
+    <script defer src="catalog.js?v=3"></script>
+    <script defer src="workspace.js?v=3"></script>
   </head>
   <body>
     <header>
@@ -26,8 +26,9 @@
           >Career Workspace</a
         >
         <nav aria-label="Разделы">
-          <a href="#dashboard">Мой день</a><a href="#travel">Туризм</a><a href="#roles">Профессии</a
-          ><a href="#sectors">Отрасли</a><a href="#tracker">Трекер <span id="total"></span></a>
+          <a href="#dashboard">Мой день</a><a href="#feed">Лента</a><a href="#travel">Туризм</a
+          ><a href="#roles">Профессии</a><a href="#sectors">Отрасли</a
+          ><a href="#tracker">Трекер <span id="total"></span></a>
         </nav>
         <button class="primary" data-add>＋ Добавить<span class="desktop"> вакансию</span></button>
       </div>
@@ -39,6 +40,13 @@
           <h1>Мой день</h1>
           <span id="date"></span>
         </div>
+        <a class="pulse" href="#feed"
+          ><div>
+            <h2>Лента вакансий</h2>
+            <small id="fresh"></small>
+          </div>
+          <b id="feedCount"></b
+        ></a>
         <div class="duo">
           <div class="panel goals">
             <div class="line">
@@ -78,13 +86,48 @@
           </div>
         </div>
       </section>
+      <section id="feed" hidden>
+        <div class="heading">
+          <h1>Лента вакансий</h1>
+          <button id="refresh">Обновить ленту</button>
+        </div>
+        <div class="line info"><strong id="feedStamp" role="status"></strong><span id="coverage"></span></div>
+        <p class="intro">
+          Поиск в 09:00 и 16:00 мск со сверкой по таблице откликов. Кнопка загружает последнюю опубликованную
+          подборку.
+        </p>
+        <div class="panel feedtools">
+          <div class="fields">
+            <label
+              >Поиск в ленте<input type="search" id="feedSearch" placeholder="Компания, город или навык"
+            /></label>
+            <label
+              >Направление<select id="direction">
+                <option value="">Все направления</option>
+              </select></label
+            >
+          </div>
+          <div class="actions checks">
+            <label class="check"><input type="checkbox" id="onsite" />Офис или гибрид</label>
+            <label class="check"
+              ><input type="checkbox" id="unseen" checked />Скрыть сохранённые в браузере</label
+            >
+            <button class="text" id="feedReset">Сбросить фильтры</button>
+          </div>
+        </div>
+        <div class="actions" id="buckets">
+          <button data-bucket="all">Все</button><button data-bucket="urgent">Срочно</button
+          ><button data-bucket="profile">По профилю</button><button data-bucket="growth">На вырост</button>
+        </div>
+        <div id="feedCards" class="grid"></div>
+      </section>
       <section id="travel" hidden>
         <div class="heading">
           <h1>Туризм и отели</h1>
           <span id="asof"></span>
         </div>
         <p class="intro">
-          Подборка обновляется вручную. Открой объявление, проверь условия и отправь отклик на площадке.
+          Вакансии из ежедневной ленты. Открой объявление, проверь условия и отправь отклик на площадке.
           Сохранение добавит вакансию в трекер.
         </p>
         <div id="chips" class="actions">
@@ -201,8 +244,9 @@
         <div class="panel more">
           <h2>Мои данные</h2>
           <p>
-            Данные хранятся в этом браузере. Для переноса на другое устройство сохрани копию JSON и импортируй
-            её. CSV подходит для таблиц.
+            Здесь хранятся только записи этого браузера. Сохранение не отправляет отклик и не меняет Google
+            Таблицу. Для переноса на другое устройство сохрани копию JSON и импортируй её. CSV подходит для
+            таблиц.
           </p>
           <div class="actions">
             <button id="backup">Сохранить JSON</button><button id="restore">Импорт JSON</button
@@ -212,7 +256,7 @@
           </div>
         </div>
       </section>
-      <footer>Career Workspace 2.1 · Данные в этом браузере <a href="#tracker">Резервная копия →</a></footer>
+      <footer>Career Workspace 3.0 · Данные в этом браузере <a href="#tracker">Резервная копия →</a></footer>
     </main>
     <dialog id="editor" aria-labelledby="heading">
       <form id="form">
